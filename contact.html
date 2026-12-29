@@ -80,26 +80,29 @@
           <form class="contact-form" action="/api/contact" method="POST">
             <input type="hidden" name="inquiry_type" id="inquiry-type" value="contact" />
             <input type="hidden" name="reply_context" id="reply-context" value="general_contact" />
-            <label class="form-honeypot">
+            <input type="hidden" name="form_token" id="form-token" />
+            <label class="form-honeypot" aria-hidden="true">
               Website
               <input type="text" name="website" autocomplete="off" tabindex="-1" />
             </label>
 
             <label class="form-field">
               <span>Name</span>
-              <input type="text" name="name" autocomplete="name" required />
+              <input type="text" name="name" autocomplete="name" maxlength="120" required />
             </label>
 
             <label class="form-field">
               <span>Email</span>
-              <input type="email" name="email" autocomplete="email" required />
+              <input type="email" name="email" autocomplete="email" maxlength="254" required />
             </label>
 
             <label class="form-field form-field-message">
               <span id="message-label">Message</span>
-              <textarea name="message" id="message" rows="8" required></textarea>
+              <textarea name="message" id="message" rows="8" maxlength="12000" required></textarea>
             </label>
 
+            <p id="form-status" role="status" aria-live="polite" hidden></p>
+            <noscript><p>Please enable JavaScript to submit this form with spam protection.</p></noscript>
             <div class="form-actions">
               <button class="button button-primary" type="submit" id="submit-button">Send Message</button>
               <a class="button button-secondary" href="index.html#top">Back Home</a>
@@ -186,6 +189,90 @@
       document.getElementById("submit-button").textContent = copy.button;
       document.getElementById("message-label").textContent = copy.messageLabel || "Message";
       document.getElementById("message").value = copy.message;
+
+      const form = document.querySelector(".contact-form");
+      const nameInput = form.elements.namedItem("name");
+      const messageInput = form.elements.namedItem("message");
+      const status = document.getElementById("form-status");
+      const button = document.getElementById("submit-button");
+      const tokenInput = document.getElementById("form-token");
+      let tokenPromise;
+      let tokenReceivedAt = 0;
+      let submitting = false;
+
+      function getToken() {
+        if (!tokenPromise || (tokenReceivedAt && Date.now() - tokenReceivedAt > 11 * 60 * 60 * 1000)) {
+          tokenReceivedAt = 0;
+          const options = { cache: "no-store", credentials: "same-origin" };
+          if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+            options.signal = AbortSignal.timeout(10000);
+          }
+          tokenPromise = fetch("/api/contact", options)
+            .then(response => {
+              if (!response.ok) throw new Error("Verification unavailable");
+              return response.json();
+            })
+            .then(data => {
+              if (typeof data.token !== "string" || !data.token) throw new Error("Verification unavailable");
+              tokenInput.value = data.token;
+              tokenReceivedAt = Date.now();
+              return data.token;
+            })
+            .catch(error => {
+              tokenPromise = undefined;
+              throw error;
+            });
+        }
+        return tokenPromise;
+      }
+
+      getToken().catch(() => {}); // Retry on submission if preloading fails.
+      nameInput.addEventListener("input", () => nameInput.setCustomValidity(""));
+      messageInput.addEventListener("input", () => messageInput.setCustomValidity(""));
+
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (submitting) return;
+
+        const name = nameInput.value.trim();
+        if (!/\p{L}/u.test(name) || /[\x00-\x1f\x7f<>@/\\]/u.test(name) ||
+            /\b(?:https?:|www\.|(?:[a-z0-9-]+\.)+(?:com|net|org|nl|io|co|me|ly|app|dev|google)\b)/i.test(name)) {
+          nameInput.setCustomValidity("Please enter your name, not a website or email address.");
+          nameInput.reportValidity();
+          return;
+        }
+        if (/\b(?:share\.google|bit\.ly|tinyurl\.com|t\.co|cutt\.ly|is\.gd|rb\.gy)\//i.test(messageInput.value)) {
+          messageInput.setCustomValidity("Please use the original website address instead of shortened links.");
+          messageInput.reportValidity();
+          return;
+        }
+
+        submitting = true;
+        button.disabled = true;
+        status.hidden = false;
+        status.textContent = "Preparing your message…";
+        try {
+          await getToken();
+          await new Promise(resolve => setTimeout(resolve, Math.max(0, 1250 - (Date.now() - tokenReceivedAt))));
+          // Native submission preserves the existing server redirect and thank-you page.
+          HTMLFormElement.prototype.submit.call(form);
+        } catch (error) {
+          button.disabled = false;
+          submitting = false;
+          status.textContent = "Verification is temporarily unavailable. Please try again. Your message is still here.";
+        }
+      });
+      // Allow a browser-back navigation to submit again with a fresh token.
+      window.addEventListener("pageshow", event => {
+        if (!event.persisted) return;
+        tokenPromise = undefined;
+        tokenReceivedAt = 0;
+        tokenInput.value = "";
+        submitting = false;
+        button.disabled = false;
+        status.hidden = true;
+        getToken().catch(() => {});
+      });
     </script>
   </body>
 </html>
